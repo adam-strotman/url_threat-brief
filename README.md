@@ -1,5 +1,7 @@
 # ThreatBrief — URL-to-Threat-Brief & Stack Patch Advisor
 
+Live URL: https://url-threat-brief.pages.dev/
+
 A zero-dependency, browser-local security triage tool that turns any public security advisory URL or pasted text into a verified, stack-aware remediation playbook.
 
 ## Features
