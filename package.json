@@ -1,0 +1,15 @@
+{
+  "name": "url-threat-brief",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser-local URL & Advisory Threat Brief generator with live CISA KEV, FIRST EPSS, SSVC urgency scoring, and stack-aware patch playbooks.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build": "npm test && node src/build.mjs",
+    "preview": "npx --yes serve dist -l 8081"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
