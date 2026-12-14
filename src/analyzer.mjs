@@ -211,6 +211,7 @@ export function buildHuntingChecklist(enrichedCves = [], mitre = []) {
 }
 
 const TOOL_ECOSYSTEM = {
+  ".net": [".net", "asp.net", "aspnet", "dotnet", "iis", "clr", "nuget", "blazor", "c#"],
   "windows": ["windows", "iis", "active directory", "exchange", "sharepoint", "win32k", "ntlm", "kerberos", "defender", "microsoft", "entra", "ms-rpc", "smb"],
   "linux": ["linux", "ubuntu", "debian", "rhel", "red hat", "centos", "kernel", "systemd", "openssh", "glibc", "sudo", "bash"],
   "macos": ["macos", "apple", "safari", "webkit", "darwin", "xcode"],
@@ -234,7 +235,7 @@ function findEcosystemMatch(text, tool) {
   const terms = TOOL_ECOSYSTEM[key] || [tool];
   for (const term of terms) {
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\export function evaluateStackImpact");
-    if (new RegExp("\\b" + escaped + "\\b", "i").test(text)) {
+    if (new RegExp("(^|[^a-z0-9])" + escaped + "(?=$|[^a-z0-9])", "i").test(text)) {
       return term.toLowerCase() === key ? tool : `${tool} (via ${term.toUpperCase()})`;
     }
   }

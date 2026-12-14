@@ -18,7 +18,7 @@ const CUSTOM_KEY = "threat_brief_custom_pills_v2";
 const THEME_KEY = "threat_brief_theme_v2";
 
 const DEFAULT_PILLS = [
-  "Windows", "Linux", "macOS", "Chrome", "Microsoft", "Fortinet",
+  "Windows", ".NET", "Linux", "macOS", "Chrome", "Microsoft", "Fortinet",
   "Palo Alto", "Cisco", "Okta", "VMware", "Ivanti", "Docker",
   "Kubernetes", "AWS", "Nginx", "Apache"
 ];
