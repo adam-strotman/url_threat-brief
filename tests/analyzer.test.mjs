@@ -125,3 +125,18 @@ test("export: buildMarkdownBrief generates clean Markdown output", () => {
   assert.equal(md.includes("# Threat Brief & Remediation Plan"), true);
   assert.equal(md.includes("CVE-2024-21762"), true);
 });
+
+import { parseCvssVector, buildHuntingChecklist } from "../src/analyzer.mjs";
+
+test("cvss: parseCvssVector translates raw vector into plain-English risk traits", () => {
+  const traits = parseCvssVector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H");
+  const labels = traits.map((x) => x.label);
+  assert.equal(labels.includes("Internet-Facing Attack"), true);
+  assert.equal(labels.includes("No Login Required"), true);
+  assert.equal(labels.includes("Zero-Click (No User Action)"), true);
+});
+
+test("hunting: buildHuntingChecklist generates perimeter checks for network RCE", () => {
+  const checks = buildHuntingChecklist([{ cvssVector: "AV:N/PR:N" }], [{ id: "T1190" }]);
+  assert.equal(checks.some((c) => c.includes("Perimeter & Web Logs")), true);
+});

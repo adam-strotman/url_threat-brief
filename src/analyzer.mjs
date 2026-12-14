@@ -94,6 +94,28 @@ export function translateCwes(cwes = []) {
   });
 }
 
+export function parseCvssVector(vector = "") {
+  const v = String(vector || "").toUpperCase();
+  if (!v) return [];
+  const traits = [];
+  if (v.includes("AV:N")) traits.push({ label: "Internet-Facing Attack", tone: "critical" });
+  else if (v.includes("AV:A")) traits.push({ label: "Local Network Only", tone: "high" });
+  else if (v.includes("AV:L")) traits.push({ label: "Requires Local Access", tone: "elevated" });
+
+  if (v.includes("PR:N")) traits.push({ label: "No Login Required", tone: "critical" });
+  else if (v.includes("PR:L")) traits.push({ label: "Low-Priv Account Needed", tone: "high" });
+  else if (v.includes("PR:H")) traits.push({ label: "Admin Account Needed", tone: "elevated" });
+
+  if (v.includes("UI:N")) traits.push({ label: "Zero-Click (No User Action)", tone: "critical" });
+  else if (v.includes("UI:R") || v.includes("UI:A")) traits.push({ label: "Requires User Interaction", tone: "elevated" });
+
+  if (v.includes("AC:L")) traits.push({ label: "Low Attack Complexity", tone: "high" });
+  if (v.includes("C:H/I:H/A:H") || v.includes("VC:H/VI:H/VA:H")) {
+    traits.push({ label: "Full System Takeover Impact", tone: "critical" });
+  }
+  return traits;
+}
+
 export function scoreCveUrgency(item, nowMs = Date.now()) {
   const dueMs = Date.parse(item.dueDate || "");
   const addedMs = Date.parse(item.dateAdded || "");
@@ -106,12 +128,14 @@ export function scoreCveUrgency(item, nowMs = Date.now()) {
 
   const epss = Number(item.epssScore || 0);
   const percentile = Number(item.epssPercentile || 0);
+  const cvss = Number(item.cvss || 0);
   const isKev = Boolean(item.inKev);
   const isRansomware = item.ransomwareUse === "Known";
   const isEmergencyWindow = isKev && windowDays > 0 && windowDays <= 7;
   const isImminentDue = isKev && daysUntilDue >= 0 && daysUntilDue <= 5;
   const isOverdue = isKev && hasDue && daysUntilDue < 0;
   const isNewKev = isKev && daysSinceAdded <= 14;
+  const hasPoc = (item.pocCount || 0) > 0;
   const hasCriticalImpact = CRITICAL_IMPACT_REGEX.test(
     `${item.vulnerabilityName || ""} ${item.shortDescription || ""} ${item.advisoryContext || ""}`
   );
@@ -122,7 +146,8 @@ export function scoreCveUrgency(item, nowMs = Date.now()) {
     isImminentDue ||
     percentile >= 0.95 ||
     epss >= 0.5 ||
-    (isNewKev && hasCriticalImpact)
+    (isNewKev && hasCriticalImpact) ||
+    (cvss >= 9.0 && hasPoc)
   ) {
     const reason = isRansomware
       ? "Used in Ransomware"
@@ -132,15 +157,21 @@ export function scoreCveUrgency(item, nowMs = Date.now()) {
       ? "Patch Due Within 5 Days"
       : isNewKev && hasCriticalImpact
       ? "New Critical Zero-Day"
+      : cvss >= 9.0 && hasPoc
+      ? "Critical CVSS (9.0+) with Public PoC Exploit"
       : "Top 5% Exploit Risk (EPSS)";
     return { tier: 3, level: "critical", label: "CRITICAL — ACT NOW", reason, isOverdue };
   }
 
-  if (isKev || percentile >= 0.85 || epss >= 0.15 || hasCriticalImpact) {
+  if (isKev || percentile >= 0.85 || epss >= 0.15 || cvss >= 7.5 || hasPoc || hasCriticalImpact) {
     const reason = isKev
       ? isOverdue
         ? "Confirmed Exploited (Federal Deadline Passed)"
         : "Confirmed Actively Exploited (CISA KEV)"
+      : hasPoc
+      ? "Public Proof-of-Concept Exploit Available on GitHub"
+      : cvss >= 7.5
+      ? `High Severity (CVSS ${cvss})`
       : percentile >= 0.85 || epss >= 0.15
       ? "Elevated Exploit Likelihood (EPSS)"
       : "High-Impact System Flaw";
@@ -151,9 +182,63 @@ export function scoreCveUrgency(item, nowMs = Date.now()) {
     tier: 1,
     level: "elevated",
     label: "MONITOR / STANDARD PATCH",
-    reason: "No active exploitation confirmed in CISA KEV yet",
+    reason: "No active exploitation or public PoC confirmed yet",
     isOverdue: false
   };
+}
+
+export function buildHuntingChecklist(enrichedCves = [], mitre = []) {
+  const checks = [];
+  const mitreIds = new Set(mitre.map((m) => m.id));
+  const combined = enrichedCves.map((c) => `${c.shortDescription || ""} ${c.cvssVector || ""}`).join(" ");
+
+  if (mitreIds.has("T1190") || /AV:N/i.test(combined)) {
+    checks.push("Perimeter & Web Logs: Search WAF, reverse-proxy, and web server logs for HTTP 500 spikes, unusual POST payloads, path traversal (../), or unexpected outbound connections from exposed servers.");
+  }
+  if (mitreIds.has("T1078") || /PR:N|auth bypass/i.test(combined)) {
+    checks.push("Identity & Auth Logs: Audit admin login history for logins from unfamiliar IPs, newly created local/SSO admin accounts, or MFA/session anomalies over the past 14 days.");
+  }
+  if (mitreIds.has("T1068") || /privilege escalation|elevation of privilege/i.test(combined)) {
+    checks.push("Endpoint / EDR Telemetry: Hunt for low-privileged processes spawning unexpected SYSTEM/root shells (cmd.exe, powershell.exe, /bin/sh) or modifying sensitive system binaries.");
+  }
+  if (mitreIds.has("T1505.003") || /web shell|file upload/i.test(combined)) {
+    checks.push("File Integrity: Check web root and upload directories for recently modified or newly dropped executable scripts (.aspx, .jsp, .php).");
+  }
+  if (checks.length === 0) {
+    checks.push("Version & Exposure Audit: Run an authenticated vulnerability scan or asset inventory query to confirm exact installed versions and verify whether the affected service is reachable from the internet.");
+  }
+  return checks;
+}
+
+const TOOL_ECOSYSTEM = {
+  "windows": ["windows", "iis", "active directory", "exchange", "sharepoint", "win32k", "ntlm", "kerberos", "defender", "microsoft", "entra", "ms-rpc", "smb"],
+  "linux": ["linux", "ubuntu", "debian", "rhel", "red hat", "centos", "kernel", "systemd", "openssh", "glibc", "sudo", "bash"],
+  "macos": ["macos", "apple", "safari", "webkit", "darwin", "xcode"],
+  "chrome": ["chrome", "chromium", "v8", "blink"],
+  "microsoft": ["microsoft", "windows", "office", "365", "azure", "exchange", "iis", "sharepoint", "teams"],
+  "fortinet": ["fortinet", "fortios", "fortigate", "fortimanager", "fortianalyzer", "fortiproxy", "fortiweb"],
+  "palo alto": ["palo alto", "pan-os", "globalprotect", "cortex", "prisma"],
+  "cisco": ["cisco", "ios xe", "asa", "ftd", "anyconnect", "webex", "meraki", "nx-os"],
+  "okta": ["okta", "auth0", "sso"],
+  "vmware": ["vmware", "esxi", "vcenter", "vsphere", "horizon", "nsx", "broadcom"],
+  "ivanti": ["ivanti", "connect secure", "policy secure", "epmm", "avalanche", "pulse secure"],
+  "docker": ["docker", "containerd", "runc", "moby"],
+  "kubernetes": ["kubernetes", "k8s", "kubelet", "ingress-nginx", "etcd", "helm"],
+  "aws": ["aws", "amazon web services", "ec2", "s3", "iam", "lambda", "eks", "cloudfront"],
+  "nginx": ["nginx", "openresty", "ingress-nginx"],
+  "apache": ["apache", "httpd", "tomcat", "struts", "log4j"]
+};
+
+function findEcosystemMatch(text, tool) {
+  const key = tool.toLowerCase();
+  const terms = TOOL_ECOSYSTEM[key] || [tool];
+  for (const term of terms) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\export function evaluateStackImpact");
+    if (new RegExp("\\b" + escaped + "\\b", "i").test(text)) {
+      return term.toLowerCase() === key ? tool : `${tool} (via ${term.toUpperCase()})`;
+    }
+  }
+  return null;
 }
 
 export function evaluateStackImpact({ text = "", enrichedCves = [], userStack = [] }) {
@@ -182,10 +267,8 @@ export function evaluateStackImpact({ text = "", enrichedCves = [], userStack = 
   const affectedCves = [];
 
   for (const tool of cleanStack) {
-    const escaped = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (new RegExp(`\\b${escaped}\\b`, "i").test(text)) {
-      matchedTools.add(tool);
-    }
+    const hit = findEcosystemMatch(text, tool);
+    if (hit) matchedTools.add(hit);
   }
 
   for (const item of enrichedCves) {
@@ -212,10 +295,10 @@ export function evaluateStackImpact({ text = "", enrichedCves = [], userStack = 
 
   if (isDirectHit) {
     const playbook = [
-      `1. Inventory & Scope: Identify all internet-facing and internal instances of ${matchedList.join(", ")} and verify running versions.`,
-      ...affectedCves.map((c, idx) => `${idx + 2}. Patch ${c.cve}: ${c.requiredAction}${c.dueDate ? ` (CISA Deadline: ${c.dueDate})` : ""}`),
-      "Mitigate Before Patching: If an immediate reboot/maintenance window isn't possible, restrict management interfaces to VPN/jump hosts and enable virtual patching on your WAF/IPS.",
-      "Hunt & Verify: Audit authentication logs, newly created admin accounts, and unusual outbound traffic from affected hosts over the last 14 days, then re-scan to confirm the patch applied."
+      `Inventory & Scope: Identify all internet-facing and internal instances of ${matchedList.join(", ")} and compare installed versions against the affected version range below.`,
+      ...affectedCves.map((c) => `Patch ${c.cve}: ${c.requiredAction}${c.dueDate ? ` (CISA Deadline: ${c.dueDate})` : ""}`),
+      "Mitigate Before Patching: If an immediate maintenance window isn't possible, restrict management interfaces to VPN/jump hosts and enable virtual patching on your WAF/IPS.",
+      "Verify Remediation: Re-scan affected hosts after patching and run the log-hunting checks below to rule out prior compromise."
     ];
 
     return {
@@ -246,16 +329,35 @@ export function evaluateStackImpact({ text = "", enrichedCves = [], userStack = 
   };
 }
 
-export function buildMarkdownBrief({ sourceUrl = "", stackImpact, enrichedCves = [], cwes = [], mitre = [] }) {
+export function buildSlackSummary({ stackImpact, enrichedCves = [] }) {
+  const top = enrichedCves[0];
+  const cveSummary = top
+    ? `${top.cve} (${top.vendorProject} ${top.product}) — ${top.urgency.label}`
+    : "Security Advisory Review";
+  const pocLine = top?.pocCount > 0 ? `Public PoC Exploits: ${top.pocCount} repo(s) found on GitHub` : "Public PoC Exploits: None indexed yet";
+  return [
+    `*Security Triage Alert:* ${cveSummary}`,
+    `*Stack Impact:* ${stackImpact.headline}`,
+    `*Threat Signal:* ${top ? top.urgency.reason : "Manual review"} | ${pocLine}`,
+    `*Next Step:* ${String(stackImpact.playbook[0] || "Review advisory details.").replace(/^\d+\.\s*/, "")}`
+  ].join("\n");
+}
+
+export function buildMarkdownBrief({ sourceUrl = "", stackImpact, enrichedCves = [], cwes = [], mitre = [], hunting = [] }) {
   const lines = [
     "# Threat Brief & Remediation Plan",
     sourceUrl ? `**Source:** ${sourceUrl}` : "**Source:** Pasted Security Advisory",
     `**Impact Verdict:** ${stackImpact.headline}`,
     "",
     "## Action Playbook",
-    ...stackImpact.playbook.map((step) => `- ${step}`),
+    ...stackImpact.playbook.map((step, i) => `${i + 1}. ${String(step).replace(/^\d+\.\s*/, "")}`),
     ""
   ];
+
+  if (hunting.length) {
+    lines.push("## Detection & Log Hunting Checklist");
+    lines.push(...hunting.map((h) => `- ${h}`), "");
+  }
 
   if (enrichedCves.length) {
     lines.push("## Verified CVEs");

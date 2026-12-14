@@ -225,7 +225,7 @@ textarea { min-height: 170px; resize: vertical; }
   margin: 18px 0 10px;
 }
 
-.playbook-list { margin: 0; padding-left: 20px; }
+.playbook-list { margin: 0; padding-left: 24px; list-style-position: outside; }
 .playbook-list li { margin-bottom: 8px; font-size: 0.9rem; }
 
 .cve-card {
@@ -308,371 +308,32 @@ textarea { min-height: 170px; resize: vertical; }
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 
+
+.verdict-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.engine-chip { font-size: 0.72rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); }
+
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.summary-box { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.summary-lbl { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-bottom: 4px; }
+.summary-val { font-size: 0.92rem; font-weight: 700; color: var(--text); }
+
+.insight-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.insight-title { font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--primary); margin-bottom: 4px; }
+.insight-card p { margin: 0; font-size: 0.92rem; color: var(--text); }
+
+.step-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
+.step-card { display: flex; align-items: flex-start; gap: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 0.89rem; }
+.step-num { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: 0.76rem; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+
+details.tech-drawer { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+details.tech-drawer summary { cursor: pointer; font-weight: 600; font-size: 0.88rem; color: var(--text); }
+.drawer-body { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+
 @media print {
   .navbar, .no-print { display: none !important; }
   .workspace { grid-template-columns: 1fr; }
   body { background: #fff; color: #000; }
 }
-`;
-
-const appJs = `import {
-  escapeHtml,
-  isSafePublicUrl,
-  extractCves,
-  extractCwes,
-  mapMitreTechniques,
-  translateCwes,
-  scoreCveUrgency,
-  evaluateStackImpact,
-  buildMarkdownBrief
-} from "./analyzer.mjs";
-
-const STACK_KEY = "threat_brief_selected_stack_v2";
-const CUSTOM_KEY = "threat_brief_custom_pills_v2";
-const THEME_KEY = "threat_brief_theme_v2";
-
-const DEFAULT_PILLS = [
-  "Windows", "Linux", "macOS", "Chrome", "Microsoft", "Fortinet",
-  "Palo Alto", "Cisco", "Okta", "VMware", "Ivanti", "Docker",
-  "Kubernetes", "AWS", "Nginx", "Apache"
-];
-
-const KEV_URLS = [
-  "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json",
-  "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json"
-];
-const EPSS_API = "https://api.first.org/data/v1/epss";
-const CVE_ORG_API = "https://cveawg.mitre.org/api/cve/";
-let latestRun = null;
-
-const SAMPLE_ADVISORY = \`CISA has added CVE-2024-21762 (Fortinet FortiOS) and CVE-2024-3400 (Palo Alto Networks PAN-OS) to the Known Exploited Vulnerabilities catalog.
-CVE-2024-21762 is an out-of-bounds write vulnerability (CWE-787) in Fortinet FortiOS SSL-VPN that allows unauthenticated remote attackers to execute arbitrary code via crafted HTTP requests.
-CVE-2024-3400 is an OS command injection vulnerability (CWE-78) in PAN-OS GlobalProtect that allows unauthenticated remote code execution with root privileges. Defenders should patch immediately and restrict management interfaces.\`;
-
-let selectedTools = new Set();
-let allPills = [];
-let cachedKevMap = null;
-let latestMarkdown = "";
-
-function showToast(msg) {
-  const t = document.getElementById("toast");
-  t.textContent = msg;
-  t.classList.add("show");
-  clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
-}
-
-function saveState() {
-  localStorage.setItem(STACK_KEY, JSON.stringify([...selectedTools]));
-  const customOnly = allPills.filter((p) => !DEFAULT_PILLS.includes(p));
-  localStorage.setItem(CUSTOM_KEY, JSON.stringify(customOnly));
-}
-
-function renderPills() {
-  const bar = document.getElementById("stackBar");
-  document.getElementById("selectedCount").textContent = selectedTools.size
-    ? selectedTools.size + " selected"
-    : "None selected";
-
-  bar.innerHTML = allPills.map((tool) => {
-    const active = selectedTools.has(tool) ? " active" : "";
-    return \`<button type="button" class="pill-btn\${active}" data-tool="\${escapeHtml(tool)}">\${escapeHtml(tool)}</button>\`;
-  }).join("");
-
-  bar.querySelectorAll(".pill-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tool = btn.getAttribute("data-tool");
-      if (selectedTools.has(tool)) selectedTools.delete(tool);
-      else selectedTools.add(tool);
-      saveState();
-      renderPills();
-      refreshCurrentBrief();
-    });
-  });
-}
-
-async function loadKevMap() {
-  if (cachedKevMap) return cachedKevMap;
-  for (const url of KEV_URLS) {
-    try {
-      const resp = await fetch(url);
-      if (!resp.ok) continue;
-      const data = await resp.json();
-      const map = new Map();
-      for (const item of data.vulnerabilities || []) {
-        if (item.cveID) map.set(item.cveID.toUpperCase(), item);
-      }
-      cachedKevMap = map;
-      return map;
-    } catch {
-      // Try next mirror
-    }
-  }
-  return new Map();
-}
-
-async function loadEpssMap(cves) {
-  const map = new Map();
-  if (!cves.length) return map;
-  try {
-    const resp = await fetch(EPSS_API + "?cve=" + encodeURIComponent(cves.join(",")));
-    if (!resp.ok) return map;
-    const data = await resp.json();
-    for (const row of data.data || []) {
-      if (row.cve) map.set(row.cve.toUpperCase(), row);
-    }
-  } catch {
-    // Graceful degradation
-  }
-  return map;
-}
-
-
-async function fetchCveRecord(cveId) {
-  try {
-    const resp = await fetch(CVE_ORG_API + encodeURIComponent(cveId));
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    const cna = data?.containers?.cna || {};
-    const desc = (cna.descriptions || []).find((d) => d.lang?.startsWith("en"))?.value || "";
-    const affected = (cna.affected || [])[0] || {};
-    const vendor = affected.vendor && affected.vendor !== "n/a" ? affected.vendor : "";
-    const product = affected.product && affected.product !== "n/a" ? affected.product : "";
-    const cwes = (cna.problemTypes || [])
-      .flatMap((pt) => pt.descriptions || [])
-      .map((d) => d.cweId)
-      .filter(Boolean);
-    const refs = (cna.references || []).map((r) => r.url).filter((u) => /^https?:\/\//i.test(u)).slice(0, 3);
-    const metrics = cna.metrics || [];
-    let cvss = null;
-    for (const m of metrics) {
-      const score = m.cvssV4_0?.baseScore || m.cvssV3_1?.baseScore || m.cvssV3_0?.baseScore;
-      if (score) { cvss = score; break; }
-    }
-    return { desc, vendor, product, cwes, refs, cvss };
-  } catch {
-    return null;
-  }
-}
-
-function refreshCurrentBrief() {
-  if (!latestRun) return;
-  const stackImpact = evaluateStackImpact({
-    text: latestRun.combinedText,
-    enrichedCves: latestRun.enrichedCves,
-    userStack: [...selectedTools]
-  });
-  renderBrief({
-    stackImpact,
-    enrichedCves: latestRun.enrichedCves,
-    cwes: latestRun.cwes,
-    mitre: latestRun.mitre
-  });
-  latestMarkdown = buildMarkdownBrief({
-    sourceUrl: latestRun.sourceInput,
-    stackImpact,
-    enrichedCves: latestRun.enrichedCves,
-    cwes: latestRun.cwes,
-    mitre: latestRun.mitre
-  });
-}
-
-function renderBrief({ stackImpact, enrichedCves, cwes, mitre }) {
-  const out = document.getElementById("resultsContainer");
-
-  const playbookHtml = stackImpact.playbook
-    .map((step) => \`<li>\${escapeHtml(step)}</li>\`)
-    .join("");
-
-  const cveHtml = enrichedCves.length
-    ? enrichedCves.map((c) => {
-        const epssText = c.epssScore !== null && c.epssScore >= 0.01
-          ? (c.epssScore * 100).toFixed(1) + "% (" + Math.round((c.epssPercentile || 0) * 100) + "th pct)"
-          : "Pending / Calibrating";
-        return \`<article class="cve-card sev-\${c.urgency.level}">
-          <div class="badge-row">
-            <span class="sev-pill \${c.urgency.level}">\${escapeHtml(c.urgency.label)}</span>
-            <a class="badge link" href="https://www.cve.org/CVERecord?id=\${encodeURIComponent(c.cve)}" target="_blank" rel="noopener noreferrer">\${escapeHtml(c.cve)} ↗</a>
-            \${c.inKev ? '<span class="badge">CISA KEV</span>' : ""}
-            \${c.ransomwareUse === "Known" ? '<span class="badge">Ransomware</span>' : ""}
-          </div>
-          <div><strong>\${escapeHtml(c.vendorProject)} — \${escapeHtml(c.product)}</strong></div>
-          <div class="status-line">
-            <strong>Why flagged:</strong> \${escapeHtml(c.urgency.reason)} •
-            <strong>30-Day EPSS:</strong> \${escapeHtml(epssText)}
-            \${c.dueDate ? \` • <strong>Patch Due:</strong> \${escapeHtml(c.dueDate)}\` : ""}
-          </div>
-          <div class="fix-box"><strong>How to fix it:</strong> \${escapeHtml(c.requiredAction)}</div>
-        </article>\`;
-      }).join("")
-    : '<p class="status-line">No explicit CVE-YYYY-NNNN identifiers detected in this text.</p>';
-
-  const cweHtml = cwes.length
-    ? cwes.map((w) => \`<div class="cwe-item"><strong>\${escapeHtml(w.id)} — \${escapeHtml(w.title)}:</strong> \${escapeHtml(w.plain)}</div>\`).join("")
-    : '<p class="status-line">No CWE root-cause IDs found.</p>';
-
-  const mitreHtml = mitre.length
-    ? mitre.map((m) => \`<a class="badge link" href="\${escapeHtml(m.url)}" target="_blank" rel="noopener noreferrer">\${escapeHtml(m.id)}: \${escapeHtml(m.name)} ↗</a>\`).join(" ")
-    : '<p class="status-line">No high-confidence MITRE ATT&amp;CK patterns matched.</p>';
-
-  out.innerHTML = \`
-    <div class="verdict-banner \${stackImpact.bannerLevel}">\${escapeHtml(stackImpact.headline)}</div>
-    <h3 class="section-heading">1. Step-by-Step Patch &amp; Mitigation Playbook</h3>
-    <ol class="playbook-list">\${playbookHtml}</ol>
-    <h3 class="section-heading">2. Verified CVE Risk Intelligence</h3>
-    \${cveHtml}
-    <h3 class="section-heading">3. Plain-English Root Cause (CWE)</h3>
-    \${cweHtml}
-    <h3 class="section-heading">4. Mapped MITRE ATT&amp;CK Techniques</h3>
-    <div class="badge-row">\${mitreHtml}</div>
-  \`;
-}
-
-function init() {
-  // Theme toggle
-  const savedTheme = localStorage.getItem(THEME_KEY) || "dark";
-  document.documentElement.setAttribute("data-theme", savedTheme);
-  const themeBtn = document.getElementById("themeToggleBtn");
-  themeBtn.textContent = savedTheme === "light" ? "Dark Mode" : "Light Mode";
-  themeBtn.addEventListener("click", () => {
-    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
-    document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem(THEME_KEY, next);
-    themeBtn.textContent = next === "light" ? "Dark Mode" : "Light Mode";
-  });
-
-  const savedCustom = JSON.parse(localStorage.getItem(CUSTOM_KEY) || "[]");
-  allPills = [...new Set([...DEFAULT_PILLS, ...savedCustom])];
-  const savedSelected = JSON.parse(localStorage.getItem(STACK_KEY) || '["Fortinet", "Windows", "Linux"]');
-  selectedTools = new Set(savedSelected);
-  renderPills();
-
-  document.getElementById("clearStackBtn").addEventListener("click", () => {
-    selectedTools.clear();
-    saveState();
-    renderPills();
-    refreshCurrentBrief();
-    showToast("Cleared selected tools");
-  });
-
-  document.getElementById("addCustomForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const input = document.getElementById("customToolInput");
-    const val = input.value.trim();
-    if (val.length >= 2 && val.length <= 40) {
-      if (!allPills.includes(val)) allPills.push(val);
-      selectedTools.add(val);
-      input.value = "";
-      saveState();
-      renderPills();
-      refreshCurrentBrief();
-      showToast("Added " + val + " to your stack");
-    }
-  });
-
-  const urlInput = document.getElementById("advisoryUrl");
-  const textInput = document.getElementById("advisoryText");
-  const statusEl = document.getElementById("statusLine");
-  const copyBtn = document.getElementById("copyMdBtn");
-  const printBtn = document.getElementById("printBtn");
-
-  document.getElementById("loadSampleBtn").addEventListener("click", () => {
-    urlInput.value = "";
-    textInput.value = SAMPLE_ADVISORY;
-    statusEl.className = "status-line";
-    statusEl.textContent = "Loaded sample multi-CVE advisory. Click Analyze & Build Patch Plan.";
-  });
-
-  copyBtn.addEventListener("click", async () => {
-    if (!latestMarkdown) return;
-    await navigator.clipboard.writeText(latestMarkdown);
-    showToast("Copied Markdown brief to clipboard");
-  });
-
-  printBtn.addEventListener("click", () => window.print());
-
-  document.getElementById("analyzeBtn").addEventListener("click", async () => {
-    try {
-      statusEl.className = "status-line";
-      statusEl.textContent = "Fetching advisory & verifying CVEs against live CISA KEV and FIRST EPSS...";
-      let rawText = textInput.value.trim();
-      const rawUrl = urlInput.value.trim();
-
-      const directCves = extractCves(rawUrl);
-      if (rawUrl) {
-        if (directCves.length > 0 && !/^https?:\/\//i.test(rawUrl)) {
-          rawText = (rawText ? rawText + "\n" : "") + directCves.join(" ");
-        } else if (isSafePublicUrl(rawUrl)) {
-          const readerResp = await fetch("https://r.jina.ai/" + rawUrl);
-          if (!readerResp.ok) {
-            throw new Error("Could not fetch URL (HTTP " + readerResp.status + "). Paste the article text directly below instead.");
-          }
-          rawText = await readerResp.text();
-          textInput.value = rawText.slice(0, 25000);
-        } else {
-          throw new Error("Enter a valid CVE ID (like CVE-2026-140097) or a public http(s):// URL.");
-        }
-      }
-
-      if (!rawText) {
-        throw new Error("Paste an advisory or enter a public security blog URL first.");
-      }
-
-      const cves = extractCves(rawText);
-      const cweIds = extractCwes(rawText);
-      const mitre = mapMitreTechniques(rawText);
-
-      const [kevMap, epssMap, cveRecords] = await Promise.all([
-        loadKevMap(),
-        loadEpssMap(cves),
-        Promise.all(cves.slice(0, 5).map((id) => fetchCveRecord(id)))
-      ]);
-      const cveOrgMap = new Map(cves.slice(0, 5).map((id, i) => [id, cveRecords[i]]));
-
-      let combinedText = rawText;
-      const enrichedCves = cves.map((cve) => {
-        const kev = kevMap.get(cve);
-        const epss = epssMap.get(cve);
-        const org = cveOrgMap.get(cve);
-        if (kev && Array.isArray(kev.cwes)) kev.cwes.forEach((c) => cweIds.push(c));
-        if (org && Array.isArray(org.cwes)) org.cwes.forEach((c) => cweIds.push(c));
-        if (org?.desc) combinedText += " " + org.desc + " " + org.vendor + " " + org.product;
-
-        const item = {
-          cve,
-          inKev: Boolean(kev),
-          vendorProject: kev?.vendorProject || org?.vendor || "Vendor Unspecified",
-          product: kev?.product || org?.product || "See CVE Record",
-          vulnerabilityName: kev?.vulnerabilityName || "",
-          shortDescription: kev?.shortDescription || org?.desc || "",
-          cvss: org?.cvss || null,
-          dateAdded: kev?.dateAdded || "",
-          dueDate: kev?.dueDate || null,
-          requiredAction: kev?.requiredAction || "Review the official CVE record and apply the vendor security update.",
-          ransomwareUse: kev?.knownRansomwareCampaignUse || "Unknown",
-          epssScore: epss ? Number(epss.epss) : null,
-          epssPercentile: epss ? Number(epss.percentile) : null,
-          advisoryContext: (org?.desc || rawText).slice(0, 1500)
-        };
-        item.urgency = scoreCveUrgency(item);
-        return item;
-      }).sort((a, b) => b.urgency.tier - a.urgency.tier || (b.epssPercentile || 0) - (a.epssPercentile || 0));
-
-      const finalMitre = mapMitreTechniques(combinedText);
-      const cwes = translateCwes(cweIds);
-      latestRun = { sourceInput: rawUrl, combinedText, enrichedCves, cwes, mitre: finalMitre };
-      refreshCurrentBrief();
-      copyBtn.disabled = false;
-      printBtn.disabled = false;
-      statusEl.textContent = "Analysis complete (" + enrichedCves.length + " CVE(s) verified).";
-    } catch (err) {
-      statusEl.className = "status-line err";
-      statusEl.textContent = "Error: " + err.message;
-    }
-  });
-}
-
-init();
 `;
 
 const indexHtml = `<!doctype html>
@@ -691,6 +352,7 @@ const indexHtml = `<!doctype html>
         <span>ThreatBrief</span>
       </div>
       <div class="nav-actions">
+        <button id="copySlackBtn" type="button" class="btn-ghost" disabled>Copy Slack Update</button>
         <button id="copyMdBtn" type="button" class="btn-ghost" disabled>Copy Markdown</button>
         <button id="printBtn" type="button" class="btn-ghost" disabled>Print / PDF</button>
         <button id="themeToggleBtn" type="button" class="btn-ghost">Light Mode</button>
@@ -753,6 +415,6 @@ const indexHtml = `<!doctype html>
 `;
 
 fs.writeFileSync(path.join(distDir, "styles.css"), stylesCss, "utf8");
-fs.writeFileSync(path.join(distDir, "app.js"), appJs, "utf8");
+fs.copyFileSync(path.resolve("src/app.js"), path.join(distDir, "app.js"));
 fs.writeFileSync(path.join(distDir, "index.html"), indexHtml, "utf8");
 console.log("Build complete: dist/ generated with strict CSP, SSVC scoring, and v2 UI.");
